@@ -3,3 +3,4 @@ npm-debug.log*
 dist
 server/data.sqlite
 .vite
+bun.lock

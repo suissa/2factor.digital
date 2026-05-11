@@ -1,58 +1,74 @@
-import express from 'express';
-import cors from 'cors';
-import Database from 'better-sqlite3';
+import Apify, { json } from '../packages/apify';
+import SQLite from '../packages/sqlite';
 import { randomUUID, randomInt } from 'crypto';
 
-const app = express();
-const db = new Database('server/data.sqlite');
+/**
+ * Types and Interfaces
+ */
+export type Phone = string & { readonly __brand: "Phone" };
+export type OTPCode = string & { readonly __brand: "OTPCode" };
+export type FlowToken = string & { readonly __brand: "FlowToken" };
+export type CredentialID = string & { readonly __brand: "CredentialID" };
 
-app.use(cors());
-app.use(express.json());
+interface OTPRow {
+  phone: Phone;
+  code: OTPCode;
+  expires_at: number;
+  flow_token: FlowToken;
+  used: number;
+}
+
+interface PasskeyRow {
+  phone: Phone;
+  credential_id: CredentialID;
+  created_at: number;
+}
+
+const app = new Apify();
+const db = new SQLite('server/data.sqlite');
 
 initializeDatabase();
 
-app.post('/api/send-code', (req, res) => {
-  const phone = String(req.body?.phone || '').trim();
+app.post('/api/send-code', async (req) => {
+  const body = await req.json();
+  const phone = (String(body?.phone || '').trim()) as Phone;
+  
   if (!phone) {
-    res.status(400).send('Número é obrigatório');
-    return;
+    return new Response('Número é obrigatório', { status: 400 });
   }
 
-  const otp = generateOtp();
-  const flowToken = randomUUID();
+  const otp = generateOtp() as OTPCode;
+  const flowToken = randomUUID() as FlowToken;
   const expiresAt = Date.now() + 60_000;
 
   db.prepare('DELETE FROM otp_codes WHERE phone = ?').run(phone);
   db.prepare('INSERT INTO otp_codes (phone, code, expires_at, flow_token, used) VALUES (?, ?, ?, ?, 0)').run(phone, otp, expiresAt, flowToken);
 
-  res.json({ codePreview: otp, flowToken, expiresAt });
+  return json({ codePreview: otp, flowToken, expiresAt });
 });
 
-app.post('/api/verify-code', (req, res) => {
-  const { phone, otp, flowToken } = req.body ?? {};
+app.post('/api/verify-code', async (req) => {
+  const { phone, otp, flowToken } = await req.json() ?? {};
   const record = db
     .prepare('SELECT * FROM otp_codes WHERE phone = ? AND flow_token = ? AND code = ? AND used = 0')
-    .get(phone, otp, flowToken) as OTPRow | undefined;
+    .get(phone, flowToken, otp) as OTPRow | undefined;
 
   if (!record) {
-    res.status(400).send('Código inválido ou já utilizado.');
-    return;
+    return new Response('Código inválido ou já utilizado.', { status: 400 });
   }
 
   if (Date.now() > record.expires_at) {
-    res.status(400).send('Código expirado.');
-    return;
+    return new Response('Código expirado.', { status: 400 });
   }
 
   db.prepare('UPDATE otp_codes SET used = 1 WHERE phone = ? AND flow_token = ?').run(phone, flowToken);
-  res.json({ success: true });
+  return json({ success: true });
 });
 
-app.post('/api/register-passkey', (req, res) => {
-  const { phone, credentialId } = req.body ?? {};
+app.post('/api/register-passkey', async (req) => {
+  const { phone, credentialId } = await req.json() ?? {};
   if (!phone || !credentialId) {
-    res.status(400).send('Telefone e credentialId são obrigatórios.');
-    return;
+    return new Response('Telefone e credentialId são obrigatórios.', { status: 400 });
   }
 
   const validatedOtp = db
@@ -60,23 +76,21 @@ app.post('/api/register-passkey', (req, res) => {
     .get(phone) as OTPRow | undefined;
 
   if (!validatedOtp || Date.now() - validatedOtp.expires_at > 5 * 60_000) {
-    res.status(400).send('Valide o código antes de registrar uma passkey.');
-    return;
+    return new Response('Valide o código antes de registrar uma passkey.', { status: 400 });
   }
 
   db.prepare('INSERT OR REPLACE INTO passkeys (phone, credential_id, created_at) VALUES (?, ?, ?)').run(phone, credentialId, Date.now());
-  res.json({ success: true });
+  return json({ success: true });
 });
 
-app.post('/oauth/token-ingestion', (req, res) => {
-  const { phone, credentialId } = req.body ?? {};
+app.post('/oauth/token-ingestion', async (req) => {
+  const { phone, credentialId } = await req.json() ?? {};
   const passkey = db
     .prepare('SELECT * FROM passkeys WHERE phone = ? AND credential_id = ?')
     .get(phone, credentialId) as PasskeyRow | undefined;
 
   if (!passkey) {
-    res.status(400).send('Passkey não encontrada para este número.');
-    return;
+    return new Response('Passkey não encontrada para este número.', { status: 400 });
   }
 
   const accessToken = `atk_${randomUUID()}`;
@@ -87,7 +101,7 @@ app.post('/oauth/token-ingestion', (req, res) => {
   db.prepare('INSERT INTO oauth_tokens (phone, credential_id, access_token, refresh_token, issued_at, expires_in) VALUES (?, ?, ?, ?, ?, ?)')
     .run(phone, credentialId, accessToken, refreshToken, issuedAt, expiresIn);
 
-  res.json({ access_token: accessToken, refresh_token: refreshToken, issued_at: new Date(issuedAt).toISOString(), expires_in: expiresIn });
+  return json({ access_token: accessToken, refresh_token: refreshToken, issued_at: new Date(issuedAt).toISOString(), expires_in: expiresIn });
 });
 
 const PORT = 4173;
@@ -129,18 +143,4 @@ function initializeDatabase() {
       expires_in INTEGER NOT NULL
     )`
   ).run();
-}
-
-interface OTPRow {
-  phone: string;
-  code: string;
-  expires_at: number;
-  flow_token: string;
-  used: number;
-}
-
-interface PasskeyRow {
-  phone: string;
-  credential_id: string;
-  created_at: number;
 }

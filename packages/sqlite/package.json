@@ -1,0 +1,13 @@
+{
+  "name": "@purecore/sqlite",
+  "version": "1.0.0",
+  "description": "Local SQLite wrapper using bun:sqlite",
+  "main": "index.ts",
+  "type": "module",
+  "scripts": {
+    "test": "bun test test.ts"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}

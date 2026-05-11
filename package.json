@@ -2,26 +2,22 @@
   "name": "2factor.digital",
   "version": "1.0.0",
   "private": true,
-    "type": "module",
-    "scripts": {
-      "dev": "vite",
-      "build": "vite build",
-      "preview": "vite preview",
-      "dev:server": "tsx server/index.ts",
-      "lint": "tsc --noEmit"
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "dev:server": "bun server/index.ts",
+    "lint": "tsc --noEmit"
   },
   "dependencies": {
-    "better-sqlite3": "^9.4.1",
-    "cors": "^2.8.5",
-    "express": "^4.19.2",
     "lucide-react": "^0.446.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "uuid": "^9.0.1"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "^7.6.9",
-    "@types/express": "^4.17.21",
+    "@types/bun": "^1.1.8",
     "@types/node": "^22.1.0",
     "@types/react": "^18.3.5",
     "@types/react-dom": "^18.3.0",

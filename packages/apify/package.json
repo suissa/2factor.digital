@@ -1,0 +1,8 @@
+{
+  "name": "@purecore/apify",
+  "version": "1.0.0",
+  "description": "Native Bun.serve interface for @purecore projects",
+  "main": "index.ts",
+  "type": "module",
+  "dependencies": {}
+}
