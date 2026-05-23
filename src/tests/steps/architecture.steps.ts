@@ -1,4 +1,5 @@
 import { Given, When, Then } from "@cucumber/cucumber";
+import "./integration.steps";
 import assert from "assert";
 import { Vault, ProofRef } from "../../core/vault";
 import { Agent, Flow, AgentState, FlowState } from "../../core/state";

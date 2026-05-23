@@ -12,8 +12,8 @@
     "validate:zig": "zig build-obj src/core/vault.zig",
     "test:arch": "zig test src/main_test.zig",
     "test:chaos": "zig test src/chaos_test.zig",
-    "test:unit": "bun test src/tests/architecture.test.ts",
-    "test:bdd": "bun --bun x cucumber-js src/tests/architecture.feature --import src/tests/steps/architecture.steps.ts",
+    "test:unit": "bun test src/tests/*.test.ts",
+    "test:bdd": "bun --bun x cucumber-js \"src/tests/*.feature\" --import src/tests/steps/architecture.steps.ts",
     "test:ts": "npm run test:unit && npm run test:bdd",
     "test:all": "npm run test:arch && npm run test:chaos && npm run test:ts",
     "test:zig": "npm run test:all"
