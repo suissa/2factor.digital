@@ -1,0 +1,378 @@
+# argon2_native.mojo
+# Native Mojo port scaffold for Argon2 v1.3.
+# Goal: preserve the C reference names while allowing scalar and SIMD backends.
+# Status: implementation skeleton for the Argon2 core. BLAKE2b/encoding/test-vector glue should be ported next.
+
+# -----------------------------------------------------------------------------
+# Constants mirrored from include/argon2.h and core.h
+# -----------------------------------------------------------------------------
+
+alias ARGON2_BLOCK_SIZE = 1024
+alias ARGON2_QWORDS_IN_BLOCK = 128
+alias ARGON2_SYNC_POINTS = 4
+alias ARGON2_ADDRESSES_IN_BLOCK = 128
+alias ARGON2_PREHASH_DIGEST_LENGTH = 64
+alias ARGON2_PREHASH_SEED_LENGTH = 72
+alias ARGON2_VERSION_10 = 0x10
+alias ARGON2_VERSION_13 = 0x13
+
+alias ARGON2_OK = 0
+alias ARGON2_INCORRECT_PARAMETER = -25
+alias ARGON2_MEMORY_ALLOCATION_ERROR = -22
+alias ARGON2_THREAD_FAIL = -26
+
+alias ARGON2_FLAG_CLEAR_PASSWORD = UInt32(1) << UInt32(0)
+alias ARGON2_FLAG_CLEAR_SECRET = UInt32(1) << UInt32(1)
+
+# -----------------------------------------------------------------------------
+# Types mirrored from the C reference
+# -----------------------------------------------------------------------------
+
+alias Argon2_d = UInt32(0)
+alias Argon2_i = UInt32(1)
+alias Argon2_id = UInt32(2)
+
+struct block:
+    """1024-byte Argon2 memory block: 128 little-endian UInt64 words."""
+    var v: InlineArray[UInt64, ARGON2_QWORDS_IN_BLOCK]
+
+    fn __init__(out self):
+        self.v = InlineArray[UInt64, ARGON2_QWORDS_IN_BLOCK]()
+        for i in range(ARGON2_QWORDS_IN_BLOCK):
+            self.v[i] = UInt64(0)
+
+struct argon2_position_t:
+    var pass_: UInt32
+    var lane: UInt32
+    var slice: UInt8
+    var index: UInt32
+
+    fn __init__(out self, pass_: UInt32, lane: UInt32, slice: UInt8, index: UInt32):
+        self.pass_ = pass_
+        self.lane = lane
+        self.slice = slice
+        self.index = index
+
+struct argon2_context:
+    var out: UnsafePointer[UInt8]
+    var outlen: UInt32
+    var pwd: UnsafePointer[UInt8]
+    var pwdlen: UInt32
+    var salt: UnsafePointer[UInt8]
+    var saltlen: UInt32
+    var secret: UnsafePointer[UInt8]
+    var secretlen: UInt32
+    var ad: UnsafePointer[UInt8]
+    var adlen: UInt32
+    var t_cost: UInt32
+    var m_cost: UInt32
+    var lanes: UInt32
+    var threads: UInt32
+    var version: UInt32
+    var flags: UInt32
+
+struct argon2_instance_t:
+    var memory: UnsafePointer[block]
+    var version: UInt32
+    var passes: UInt32
+    var memory_blocks: UInt32
+    var segment_length: UInt32
+    var lane_length: UInt32
+    var lanes: UInt32
+    var threads: UInt32
+    var type: UInt32
+    var context_ptr: UnsafePointer[argon2_context]
+
+# -----------------------------------------------------------------------------
+# Basic block helpers: same names as C reference
+# -----------------------------------------------------------------------------
+
+fn init_block_value(b: UnsafePointer[block], in_: UInt8):
+    let word = UInt64(in_) * UInt64(0x0101010101010101)
+    for i in range(ARGON2_QWORDS_IN_BLOCK):
+        b[].v[i] = word
+
+fn copy_block(dst: UnsafePointer[block], src: UnsafePointer[block]):
+    for i in range(ARGON2_QWORDS_IN_BLOCK):
+        dst[].v[i] = src[].v[i]
+
+fn xor_block(dst: UnsafePointer[block], src: UnsafePointer[block]):
+    for i in range(ARGON2_QWORDS_IN_BLOCK):
+        dst[].v[i] = dst[].v[i] ^ src[].v[i]
+
+fn xor_block_simd[W: Int](dst_words: UnsafePointer[UInt64], src_words: UnsafePointer[UInt64]):
+    """SIMD version for xor_block. Use W=4 on AVX2-class 256-bit, W=8 on AVX-512-class lanes."""
+    var i = 0
+    while i + W <= ARGON2_QWORDS_IN_BLOCK:
+        let a = dst_words.load[dtype=DType.uint64, width=W](i)
+        let b = src_words.load[dtype=DType.uint64, width=W](i)
+        dst_words.store[dtype=DType.uint64, width=W](i, a ^ b)
+        i += W
+    while i < ARGON2_QWORDS_IN_BLOCK:
+        dst_words[i] = dst_words[i] ^ src_words[i]
+        i += 1
+
+fn load64(input: UnsafePointer[UInt8]) -> UInt64:
+    var x = UInt64(0)
+    for i in range(8):
+        x = x | (UInt64(input[i]) << UInt64(8 * i))
+    return x
+
+fn store64(output: UnsafePointer[UInt8], x: UInt64):
+    for i in range(8):
+        output[i] = UInt8((x >> UInt64(8 * i)) & UInt64(0xff))
+
+fn store32(output: UnsafePointer[UInt8], x: UInt32):
+    for i in range(4):
+        output[i] = UInt8((x >> UInt32(8 * i)) & UInt32(0xff))
+
+fn load_block(dst: UnsafePointer[block], input: UnsafePointer[UInt8]):
+    for i in range(ARGON2_QWORDS_IN_BLOCK):
+        dst[].v[i] = load64(input + i * 8)
+
+fn store_block(output: UnsafePointer[UInt8], src: UnsafePointer[block]):
+    for i in range(ARGON2_QWORDS_IN_BLOCK):
+        store64(output + i * 8, src[].v[i])
+
+# -----------------------------------------------------------------------------
+# BLAKE2b/Argon2 G primitive
+# -----------------------------------------------------------------------------
+
+fn rotr64(x: UInt64, n: Int) -> UInt64:
+    return (x >> UInt64(n)) | (x << UInt64(64 - n))
+
+fn fBlaMka(x: UInt64, y: UInt64) -> UInt64:
+    # Argon2's multiplication-hardened addition:
+    # x + y + 2 * low32(x) * low32(y), modulo 2^64.
+    return x + y + UInt64(2) * (x & UInt64(0xffffffff)) * (y & UInt64(0xffffffff))
+
+fn GB(a: UnsafePointer[UInt64], b: UnsafePointer[UInt64], c: UnsafePointer[UInt64], d: UnsafePointer[UInt64]):
+    a[] = fBlaMka(a[], b[])
+    d[] = rotr64(d[] ^ a[], 32)
+    c[] = fBlaMka(c[], d[])
+    b[] = rotr64(b[] ^ c[], 24)
+    a[] = fBlaMka(a[], b[])
+    d[] = rotr64(d[] ^ a[], 16)
+    c[] = fBlaMka(c[], d[])
+    b[] = rotr64(b[] ^ c[], 63)
+
+fn BLAKE2_ROUND_NOMSG(v: UnsafePointer[UInt64], o0: Int, o1: Int, o2: Int, o3: Int, o4: Int, o5: Int, o6: Int, o7: Int, o8: Int, o9: Int, o10: Int, o11: Int, o12: Int, o13: Int, o14: Int, o15: Int):
+    GB(v + o0,  v + o4,  v + o8,  v + o12)
+    GB(v + o1,  v + o5,  v + o9,  v + o13)
+    GB(v + o2,  v + o6,  v + o10, v + o14)
+    GB(v + o3,  v + o7,  v + o11, v + o15)
+    GB(v + o0,  v + o5,  v + o10, v + o15)
+    GB(v + o1,  v + o6,  v + o11, v + o12)
+    GB(v + o2,  v + o7,  v + o8,  v + o13)
+    GB(v + o3,  v + o4,  v + o9,  v + o14)
+
+# -----------------------------------------------------------------------------
+# Core compression: fill_block, next_addresses, fill_segment
+# -----------------------------------------------------------------------------
+
+fn fill_block(prev_block: UnsafePointer[block], ref_block: UnsafePointer[block], next_block: UnsafePointer[block], with_xor: Int):
+    """Mirrors src/ref.c fill_block(). Hot path: optimize this first."""
+    var blockR = block()
+    var block_tmp = block()
+
+    copy_block(UnsafePointer(to=blockR), ref_block)
+    xor_block(UnsafePointer(to=blockR), prev_block)
+    copy_block(UnsafePointer(to=block_tmp), UnsafePointer(to=blockR))
+
+    if with_xor != 0:
+        xor_block(UnsafePointer(to=block_tmp), next_block)
+
+    # Column rounds: contiguous rows of 16 words.
+    for i in range(8):
+        let base = 16 * i
+        BLAKE2_ROUND_NOMSG(UnsafePointer(to=blockR.v[0]), base + 0, base + 1, base + 2, base + 3, base + 4, base + 5, base + 6, base + 7, base + 8, base + 9, base + 10, base + 11, base + 12, base + 13, base + 14, base + 15)
+
+    # Row rounds: interleaved rows across columns.
+    for i in range(8):
+        BLAKE2_ROUND_NOMSG(UnsafePointer(to=blockR.v[0]), 2 * i, 2 * i + 1, 2 * i + 16, 2 * i + 17, 2 * i + 32, 2 * i + 33, 2 * i + 48, 2 * i + 49, 2 * i + 64, 2 * i + 65, 2 * i + 80, 2 * i + 81, 2 * i + 96, 2 * i + 97, 2 * i + 112, 2 * i + 113)
+
+    copy_block(next_block, UnsafePointer(to=block_tmp))
+    xor_block(next_block, UnsafePointer(to=blockR))
+
+fn next_addresses(address_block: UnsafePointer[block], input_block: UnsafePointer[block], zero_block: UnsafePointer[block]):
+    input_block[].v[6] = input_block[].v[6] + UInt64(1)
+    fill_block(zero_block, input_block, address_block, 0)
+    fill_block(zero_block, address_block, address_block, 0)
+
+fn index_alpha(instance: UnsafePointer[argon2_instance_t], position: UnsafePointer[argon2_position_t], pseudo_rand: UInt32, same_lane: Int) -> UInt32:
+    var reference_area_size: UInt32 = UInt32(0)
+
+    if position[].pass_ == UInt32(0):
+        if position[].slice == UInt8(0):
+            reference_area_size = position[].index - UInt32(1)
+        else:
+            if same_lane != 0:
+                reference_area_size = UInt32(position[].slice) * instance[].segment_length + position[].index - UInt32(1)
+            else:
+                reference_area_size = UInt32(position[].slice) * instance[].segment_length
+                if position[].index == UInt32(0):
+                    reference_area_size = reference_area_size - UInt32(1)
+    else:
+        if same_lane != 0:
+            reference_area_size = instance[].lane_length - instance[].segment_length + position[].index - UInt32(1)
+        else:
+            reference_area_size = instance[].lane_length - instance[].segment_length
+            if position[].index == UInt32(0):
+                reference_area_size = reference_area_size - UInt32(1)
+
+    var relative_position = UInt64(pseudo_rand)
+    relative_position = (relative_position * relative_position) >> UInt64(32)
+    relative_position = UInt64(reference_area_size - UInt32(1)) - ((UInt64(reference_area_size) * relative_position) >> UInt64(32))
+
+    var start_position = UInt32(0)
+    if position[].pass_ != UInt32(0):
+        if UInt32(position[].slice) == UInt32(ARGON2_SYNC_POINTS - 1):
+            start_position = UInt32(0)
+        else:
+            start_position = (UInt32(position[].slice) + UInt32(1)) * instance[].segment_length
+
+    return UInt32((UInt64(start_position) + relative_position) % UInt64(instance[].lane_length))
+
+fn fill_segment(instance: UnsafePointer[argon2_instance_t], position: argon2_position_t):
+    if instance.address == 0:
+        return
+
+    var address_block = block()
+    var input_block = block()
+    var zero_block = block()
+
+    let is_i = instance[].type == Argon2_i
+    let is_id_first_half = instance[].type == Argon2_id and position.pass_ == UInt32(0) and UInt32(position.slice) < UInt32(ARGON2_SYNC_POINTS / 2)
+    let data_independent_addressing = is_i or is_id_first_half
+
+    if data_independent_addressing:
+        init_block_value(UnsafePointer(to=zero_block), UInt8(0))
+        init_block_value(UnsafePointer(to=input_block), UInt8(0))
+        input_block.v[0] = UInt64(position.pass_)
+        input_block.v[1] = UInt64(position.lane)
+        input_block.v[2] = UInt64(position.slice)
+        input_block.v[3] = UInt64(instance[].memory_blocks)
+        input_block.v[4] = UInt64(instance[].passes)
+        input_block.v[5] = UInt64(instance[].type)
+
+    var starting_index = UInt32(0)
+    if position.pass_ == UInt32(0) and position.slice == UInt8(0):
+        starting_index = UInt32(2)
+        if data_independent_addressing:
+            next_addresses(UnsafePointer(to=address_block), UnsafePointer(to=input_block), UnsafePointer(to=zero_block))
+
+    var curr_offset = position.lane * instance[].lane_length + UInt32(position.slice) * instance[].segment_length + starting_index
+    var prev_offset: UInt32
+    if curr_offset % instance[].lane_length == UInt32(0):
+        prev_offset = curr_offset + instance[].lane_length - UInt32(1)
+    else:
+        prev_offset = curr_offset - UInt32(1)
+
+    var i = starting_index
+    var pos = position
+    while i < instance[].segment_length:
+        if curr_offset % instance[].lane_length == UInt32(1):
+            prev_offset = curr_offset - UInt32(1)
+
+        var pseudo_rand: UInt64
+        if data_independent_addressing:
+            if i % UInt32(ARGON2_ADDRESSES_IN_BLOCK) == UInt32(0):
+                next_addresses(UnsafePointer(to=address_block), UnsafePointer(to=input_block), UnsafePointer(to=zero_block))
+            pseudo_rand = address_block.v[Int(i % UInt32(ARGON2_ADDRESSES_IN_BLOCK))]
+        else:
+            pseudo_rand = instance[].memory[prev_offset].v[0]
+
+        var ref_lane = UInt32((pseudo_rand >> UInt64(32)) % UInt64(instance[].lanes))
+        if position.pass_ == UInt32(0) and position.slice == UInt8(0):
+            ref_lane = position.lane
+
+        pos.index = i
+        let ref_index = index_alpha(instance, UnsafePointer(to=pos), UInt32(pseudo_rand & UInt64(0xffffffff)), Int(ref_lane == position.lane))
+
+        let ref_block = instance[].memory + instance[].lane_length * ref_lane + ref_index
+        let curr_block = instance[].memory + curr_offset
+
+        if instance[].version == UInt32(ARGON2_VERSION_10):
+            fill_block(instance[].memory + prev_offset, ref_block, curr_block, 0)
+        else:
+            if position.pass_ == UInt32(0):
+                fill_block(instance[].memory + prev_offset, ref_block, curr_block, 0)
+            else:
+                fill_block(instance[].memory + prev_offset, ref_block, curr_block, 1)
+
+        i += UInt32(1)
+        curr_offset += UInt32(1)
+        prev_offset += UInt32(1)
+
+# -----------------------------------------------------------------------------
+# Initialization/finalization placeholders. Port BLAKE2b first, then wire these.
+# -----------------------------------------------------------------------------
+
+fn blake2b_long(out: UnsafePointer[UInt8], outlen: UInt32, input: UnsafePointer[UInt8], inlen: UInt32) -> Int:
+    # TODO: port blake2b-long from src/blake2/blake2b.c.
+    # Must match RFC 9106 H' exactly before this implementation is usable.
+    return ARGON2_INCORRECT_PARAMETER
+
+fn initial_hash(blockhash: UnsafePointer[UInt8], context: UnsafePointer[argon2_context], type_: UInt32):
+    # TODO: port blake2b_state, blake2b_init/update/final.
+    pass
+
+fn fill_first_blocks(blockhash: UnsafePointer[UInt8], instance: UnsafePointer[argon2_instance_t]):
+    var blockhash_bytes = alloc[UInt8](ARGON2_BLOCK_SIZE)
+    for l in range(Int(instance[].lanes)):
+        store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH, UInt32(0))
+        store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH + 4, UInt32(l))
+        _ = blake2b_long(blockhash_bytes, UInt32(ARGON2_BLOCK_SIZE), blockhash, UInt32(ARGON2_PREHASH_SEED_LENGTH))
+        load_block(instance[].memory + UInt32(l) * instance[].lane_length + UInt32(0), blockhash_bytes)
+
+        store32(blockhash + ARGON2_PREHASH_DIGEST_LENGTH, UInt32(1))
+        _ = blake2b_long(blockhash_bytes, UInt32(ARGON2_BLOCK_SIZE), blockhash, UInt32(ARGON2_PREHASH_SEED_LENGTH))
+        load_block(instance[].memory + UInt32(l) * instance[].lane_length + UInt32(1), blockhash_bytes)
+    secure_wipe_memory(blockhash_bytes, ARGON2_BLOCK_SIZE)
+    blockhash_bytes.free()
+
+fn fill_memory_blocks_st(instance: UnsafePointer[argon2_instance_t]) -> Int:
+    for r in range(Int(instance[].passes)):
+        for s in range(ARGON2_SYNC_POINTS):
+            for l in range(Int(instance[].lanes)):
+                let position = argon2_position_t(UInt32(r), UInt32(l), UInt8(s), UInt32(0))
+                fill_segment(instance, position)
+    return ARGON2_OK
+
+fn fill_memory_blocks(instance: UnsafePointer[argon2_instance_t]) -> Int:
+    if instance.address == 0 or instance[].lanes == UInt32(0):
+        return ARGON2_INCORRECT_PARAMETER
+    # v0.1: single-threaded reference path. Parallel lane scheduling should mirror fill_memory_blocks_mt.
+    return fill_memory_blocks_st(instance)
+
+fn secure_wipe_memory(ptr: UnsafePointer[UInt8], n: Int):
+    # Use a volatile store loop so the optimizer cannot remove the wipe.
+    for i in range(n):
+        ptr.store[dtype=DType.uint8, volatile=True](i, SIMD[DType.uint8, 1](0))
+
+fn clear_internal_memory(ptr: UnsafePointer[UInt8], n: Int):
+    secure_wipe_memory(ptr, n)
+
+fn finalize(context: UnsafePointer[argon2_context], instance: UnsafePointer[argon2_instance_t]):
+    # TODO: once blake2b_long exists, mirror core.c finalize():
+    # 1. copy last block of lane 0 into blockhash
+    # 2. xor last block of all remaining lanes
+    # 3. store_block to bytes
+    # 4. blake2b_long(context.out, context.outlen, blockhash_bytes, ARGON2_BLOCK_SIZE)
+    # 5. wipe internal memory and free instance memory
+    pass
+
+fn initialize(instance: UnsafePointer[argon2_instance_t], context: UnsafePointer[argon2_context]) -> Int:
+    # TODO: allocate instance.memory, call initial_hash(), fill_first_blocks().
+    return ARGON2_INCORRECT_PARAMETER
+
+# -----------------------------------------------------------------------------
+# Porting order checklist
+# -----------------------------------------------------------------------------
+# 1. Port BLAKE2b scalar: blake2b_state, init, update, final, blake2b_long.
+# 2. Compile this core with scalar fill_block and validate against RFC 9106 vectors.
+# 3. Add SIMD backend for xor/copy/load/store of 128 UInt64 words.
+# 4. Add SIMD/matrix backend for fill_block; keep scalar fallback.
+# 5. Add lane-level parallelism; threads synchronize at each of the 4 slices.
+# 6. Add high-level names: argon2_hash, argon2i_hash_raw, argon2id_hash_raw, argon2_verify.
+# 7. Only then add encoded PHC string parser/formatter.

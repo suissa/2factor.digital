@@ -4,3 +4,4 @@ dist
 server/data.sqlite
 .vite
 bun.lock
+zig-server

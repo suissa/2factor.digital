@@ -1,30 +1,65 @@
-# 2factor.digital
+# 🦎 Linus Salamander Vault
 
-Implementação demo de autenticação em dois fatores com WhatsApp + passkey, front-end em Vite/React com componentes estilo shadcn e backend OAuth 2.1 com ingestão de tokens persistidos em SQLite.
+[![Project Status: Active](https://img.shields.io/badge/Project%20Status-Active-brightgreen.svg)]()
+[![Architecture: OlorumQualum](https://img.shields.io/badge/Architecture-OlorumQualum-blue.svg)]()
+[![Security: Post--Quantum](https://img.shields.io/badge/Security-Post--Quantum-blueviolet.svg)]()
 
-## Como executar
+**Linus Salamander Vault** é uma implementação de referência de um sistema de custódia de segredos e processamento de alta performance, construído sobre a arquitetura **OlorumQualum**. O sistema é projetado para ser antifrágil, resiliente a ataques quânticos e capaz de operar em ambientes de confiança zero (Zero Trust).
 
-1. Instale dependências
+## 🛡️ Invariantes de Segurança (Hardcore)
 
+O sistema implementa três níveis de blindagem profunda:
+
+1.  **Kyber (ML-KEM) Post-Quantum Resilience**: Fim do "Store-and-Forward Capture". O aperto de mão das sessões de rede utiliza Kyber para garantir que o tráfego interceptado hoje não possa ser decriptado no futuro por computadores quânticos.
+2.  **eBPF Kernel Bypass (XDP)**: Interceptação de pacotes diretamente na placa de rede via **Express Data Path (XDP)**. Injeção direta no **`PrimordialSoup`** (User Space Zig), reduzindo latência de microsegundos para nanosegundos.
+3.  **Hardware-Enclave Isolation (SGX/TrustZone)**: As chaves privadas do `Noise Protocol` nunca tocam a RAM acessível ao OS. O módulo Rust assina pacotes dentro de um enclave isolado.
+
+## 🏗️ Arquitetura OlorumQualum
+
+A arquitetura baseia-se na segregação estrita de estados e memória:
+
+*   **Vault (Secret Module)**: Único detentor de segredos brutos. Retorna apenas `ProofRef`.
+*   **PrimordialSoup (UMEM)**: Buffer circular de alta performance para ingestão de dados via XDP.
+*   **PendingProofGate**: Desacopla mensagens pendentes da memória linear do módulo (1MB), armazenando-as no EventBus/RuntimeScheduler.
+*   **Agent vs Flow State**: O Agente permanece ativo enquanto fluxos individuais podem ser suspensos aguardando provas criptográficas.
+
+## 🚀 Como Executar
+
+### Pré-requisitos
+*   **Zig 0.17.0+ (dev)**
+*   **Rust (para os Enclaves)**
+*   **Node.js / Bun (para a camada de orquestração)**
+
+### Instalação
 ```bash
 npm install
 ```
 
-2. Inicie a API (gera SQLite em `server/data.sqlite`)
+### Validação e Testes
+O projeto utiliza uma suite de testes de caos e arquitetura para garantir que as invariantes nunca sejam violadas.
 
 ```bash
-npm run dev:server
+# Executar todos os testes
+npm run test:all
+
+# Executar testes de arquitetura (OlorumQualum)
+npm run test:arch
+
+# Executar testes de caos (Linus Salamander)
+npm run test:chaos
 ```
 
-3. Em outro terminal, suba o front-end Vite
+## 📂 Estrutura do Projeto
 
-```bash
-npm run dev
-```
+*   `src/core/`: Núcleo do sistema (Vault, EventBus, FastBuffer).
+*   `src/modules/`: Módulos de negócio e processamento de mídia.
+*   `src/main_test.zig`: Testes de invariantes arquiteturais.
+*   `src/chaos_test.zig`: Testes de estresse, jitter e recuperação de pânico.
+*   `docs/`: Especificações técnicas e diagramas.
 
-A UI estará em http://localhost:5173 e utilizará o proxy para alcançar a API em http://localhost:4173.
+## 🦎 Por que "Linus Salamander"?
 
-## Fluxo
-- Informe o número de WhatsApp e clique em “Enviar código”. O OTP tem validade de 1 minuto e é salvo no SQLite.
-- Valide o código para liberar o registro de passkey (simulada ou via WebAuthn quando disponível).
-- A API registra a passkey e gera tokens OAuth 2.1 via endpoint de Token Ingestion, exibidos no perfil.
+Assim como uma salamandra que solta a cauda para sobreviver a um predador e depois a regenera, o **Linus Salamander Vault** é capaz de detectar "mutilações" (panics) em seus enclaves, isolar o dano, e regenerar o contexto de segurança sem comprometer as chaves mestras ou interromper a operação global do agente.
+
+---
+Desenvolvido por **PureCore / 2factor.digital**

@@ -8,7 +8,12 @@
     "build": "vite build",
     "preview": "vite preview",
     "dev:server": "bun server/index.ts",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "validate:zig": "zig build-obj src/core/vault.zig",
+    "test:arch": "zig test src/main_test.zig",
+    "test:chaos": "zig test src/chaos_test.zig",
+    "test:all": "npm run test:arch && npm run test:chaos",
+    "test:zig": "npm run test:all"
   },
   "dependencies": {
     "lucide-react": "^0.446.0",
