@@ -1,0 +1,56 @@
+FEATURE: OlorumQualum Architectural Invariants
+
+  SCENARIO: NoSecretMaterialInBusinessModule
+    GIVEN: a SecretModule "Vault" is active for NoSecretMaterialInBusinessModule
+    AND: a BusinessModule "Orders" is running for NoSecretMaterialInBusinessModule
+    WHEN: "Orders" requests a PQC signature for payload "TX_001" in NoSecretMaterialInBusinessModule
+    EXPECT: "Vault" returns only "proof_id" and "dpop_token_ref" in NoSecretMaterialInBusinessModule
+    REJECT: "Orders" attempts to store "private_key" or "raw_signature" in NoSecretMaterialInBusinessModule
+    PROOF: semantic_hash(proof_id) exists in history of NoSecretMaterialInBusinessModule
+    E2E: client receives signature reference and verifies integration for NoSecretMaterialInBusinessModule
+    SECURITY: enclave memory isolation prevents raw private key leakage in NoSecretMaterialInBusinessModule
+    LOAD: 1000000 ops with 512KBs in NoSecretMaterialInBusinessModule
+    BENCHMARK: ops/s
+    BENCHMARK: RAM
+    BENCHMARK: CPU
+
+  SCENARIO: StashOutsideModuleMemory
+    GIVEN: Agent memory limit is 1MB for StashOutsideModuleMemory
+    WHEN: 10MB of messages arrive while waiting for Proof in StashOutsideModuleMemory
+    EXPECT: StashActor stores messages in EventBus for StashOutsideModuleMemory
+    REJECT: Module memory increases above 1.1MB in StashOutsideModuleMemory
+    BACKPRESSURE: reject message if TTL > 5000ms in StashOutsideModuleMemory
+    E2E: messages are buffered on EventBus and released sequentially in StashOutsideModuleMemory
+    SECURITY: memory exhaustion attempt does not crash the agent in StashOutsideModuleMemory
+    LOAD: 20GB in StashOutsideModuleMemory
+    STRESS: 1000000 with 10% valids in StashOutsideModuleMemory
+    BENCHMARK: ops/s
+    BENCHMARK: RAM
+    BENCHMARK: CPU
+
+  SCENARIO: FlowLevelSuspensionOnly
+    GIVEN: Agent has Flow A waiting for proof and Flow B ready in FlowLevelSuspensionOnly
+    WHEN: RuntimeScheduler executes cycles in FlowLevelSuspensionOnly
+    EXPECT: Flow B transitions to running in FlowLevelSuspensionOnly
+    AND: Flow A remains in waiting_for_proof in FlowLevelSuspensionOnly
+    AND: AgentState remains active in FlowLevelSuspensionOnly
+    E2E: scheduler processes non-blocked streams without delay in FlowLevelSuspensionOnly
+    SECURITY: thread isolation preserves state across flows in FlowLevelSuspensionOnly
+    LOAD: 500000 ops with 256KBs in FlowLevelSuspensionOnly
+    BENCHMARK: ops/s
+    BENCHMARK: RAM
+    BENCHMARK: CPU
+
+  SCENARIO: MediaChunkMemoryLimit
+    GIVEN: Module "MediaBuffer" with @module_kind(media_module) in MediaChunkMemoryLimit
+    AND: explicit_policy(10MB_limit) in MediaChunkMemoryLimit
+    WHEN: processing 100MB video file in MediaChunkMemoryLimit
+    EXPECT: memory usage stays constant via chunk processing in MediaChunkMemoryLimit
+    AND: EventHistory contains RedactedPayload in MediaChunkMemoryLimit
+    PROOF: hash_chain(chunks) is valid in MediaChunkMemoryLimit
+    E2E: video stream is successfully chunked and hashed in MediaChunkMemoryLimit
+    SECURITY: redacted log prevents data leakage in MediaChunkMemoryLimit
+    LOAD: 100MB in MediaChunkMemoryLimit
+    BENCHMARK: ops/s
+    BENCHMARK: RAM
+    BENCHMARK: CPU
