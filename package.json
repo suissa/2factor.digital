@@ -12,7 +12,10 @@
     "validate:zig": "zig build-obj src/core/vault.zig",
     "test:arch": "zig test src/main_test.zig",
     "test:chaos": "zig test src/chaos_test.zig",
-    "test:all": "npm run test:arch && npm run test:chaos",
+    "test:unit": "bun test src/tests/architecture.test.ts",
+    "test:bdd": "bun --bun x cucumber-js src/tests/architecture.feature --import src/tests/steps/architecture.steps.ts",
+    "test:ts": "npm run test:unit && npm run test:bdd",
+    "test:all": "npm run test:arch && npm run test:chaos && npm run test:ts",
     "test:zig": "npm run test:all"
   },
   "dependencies": {
@@ -22,6 +25,7 @@
     "uuid": "^9.0.1"
   },
   "devDependencies": {
+    "@cucumber/cucumber": "^12.9.0",
     "@types/bun": "^1.1.8",
     "@types/node": "^22.1.0",
     "@types/react": "^18.3.5",
