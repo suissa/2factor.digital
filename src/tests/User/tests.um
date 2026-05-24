@@ -1,0 +1,59 @@
+use Login_e2e
+
+flow Login {
+    properties: {
+        phone: Phone {
+            valid: ["+5511999990000", "+5521988887777"],
+            invalid: ["+55 11 99999-0000", "12345", "+5511000000000"]
+        },
+        otp: OTPCode {
+            valid: ["123456", "654321"],
+            invalid: ["000000", "123", "abcdef"]
+        },
+        credential_id: CredentialID {
+            valid: ["cred-123456", "cred-abcdef"],
+            invalid: ["", "invalid_format"]
+        }
+    }
+
+    invariants: {
+        otp_expiration_limit: TTL <= 60000ms,
+        passkey_onboarding_requires_validated_otp: if otp.validated == false -> reject passkey,
+        security_token_isolation: access_token.bound_to == client.dpop_token
+    }
+
+    actions: {
+        send_code(phone) {
+            test: unit,
+            load: 1000000 ops with 512KBs,
+            stress: 1000000 with 10% valids scaling 2x/2s,
+            chaos: random(valid, invalid),
+            security: inject_invalid(phone) -> expect error,
+            benchmark: ops/s, RAM, CPU
+        },
+        verify_code(phone, otp, flow_token) {
+            test: unit,
+            load: 1000000 ops,
+            stress: 1000000 with 10% valids scaling 2x/2s,
+            chaos: random(valid, invalid),
+            security: replay_attack_prevention, replay_expired_otp,
+            benchmark: ops/s, RAM, CPU
+        },
+        register_passkey(phone, credential_id) {
+            test: unit,
+            load: 500000 ops,
+            stress: 500000 with 10% valids scaling 2x/2s,
+            chaos: random(valid, invalid),
+            security: bypass_otp_validation_prevention,
+            benchmark: ops/s, RAM, CPU
+        },
+        token_ingestion(phone, credential_id) {
+            test: unit,
+            load: 500000 ops,
+            stress: 500000 with 10% valids scaling 2x/2s,
+            chaos: random(valid, invalid),
+            security: hijack_unregistered_passkey,
+            benchmark: ops/s, RAM, CPU
+        }
+    }
+}

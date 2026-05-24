@@ -1,0 +1,56 @@
+flow Login {
+    entity User
+    participant UI as UserUIAgent (Browser/Wasm)
+    participant GW as UserGatewayAgent
+    participant Dom as UserDomainAgent
+    participant DB as UserDataAgent
+
+    UI->>UI: Gera par de chaves p/ mTLS (WebCrypto)
+    UI->>UI: Cria o CSR (Chave Pública + Dados)
+    UI->>UI: Gera par de chaves efêmero p/ DPoP
+    UI->>UI: Recupera a API-KEY do localstorage, salvo no cadastro
+
+    User->>UI: Clique em "Entrar"
+    UI->>UI: Executa WebAuthn (navigator.credentials.get)
+    User->>UI: Biometria / PIN da Passkey
+
+    // Note over UI: Preparação da Requisição gRPC (TLS Unilateral)
+    UI->>UI: Gera DPoP Token (Assina com a chave DPoP)
+    UI->>GW: Chamada gRPC: Login()
+    UI->>GW: send request with:
+      Headers: UM-DPOP-TOKEN = {DPoP},
+      Headers: UM-CSR = {CSR},
+      Headers: UM-API-KEY = {API_KEY},
+      Body: {Passkey}
+
+    EPA->>EPA: valida API-KEY via eBPF and xdp
+    EPA->>EPA: success -> xdp_drop: false
+
+    // Note over GW,Dom: Comunicação Interna (UbiQ / Eventos)
+    GW->>GW: validate headers
+    GW->>GW: validate payload
+    GW->>Dom: Repassa payload via UbiQ
+    Dom->>DB: Evento: "User.login.request" (Email)
+    DB->>Dom: Evento: "User.login.request.success" (Dados da Passkey/Argon2 originais)
+    Dom->>Dom: Valida assinatura da Passkey (WebAuthn)
+
+    Note over Dom: Emissão do Certificado e Token
+    Dom->>Dom: Assina o CSR recebido usando a CA Interna<br/>Gerando o client.crt
+    Dom->>Dom: Gera o Access Token amarrado à chave pública DPoP
+    Dom->>GW: Retorna: client.crt + Access Token
+    Dom->>DB: Emite evento "User.login.success"
+
+    GW->>UI: Resposta gRPC com client.crt + Access Token
+    
+    Note over UI: Upgrade para Zero Trust Real
+    UI->>UI: Salva o client.crt e chave privada no IndexedDB
+    UI->>GW: Abre NOVO canal gRPC (Dashboard) usando mTLS completo<br/>Passando o Access Token + DPoP
+    GW->>User: Dashboard Liberado!
+
+}
+
+flow Dashboard {
+    entity User
+
+    UserUIAgent -> create mTLS certificate with System secret key -> send to UserGatewayAgent
+}
